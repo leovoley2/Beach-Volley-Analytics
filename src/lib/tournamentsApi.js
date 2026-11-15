@@ -1,4 +1,6 @@
 import { supabase } from './supabase';
+import { cacheValue, getCachedValue } from './offlineSync';
+import { isOffline } from './matchFormat';
 
 // Torneos del usuario (tabla public.tournaments). Los partidos siguen guardando el nombre del
 // torneo como texto (matches.tournament); esta tabla añade portada, sede, fechas y color.
@@ -37,8 +39,18 @@ const toRow = (t) => ({
     image: t.image || null,
 });
 
-export async function fetchTournaments() {
-    return (await run(supabase.from('tournaments').select(COLUMNS).order('name'))) || [];
+// Con `userId`, la lista queda guardada en el equipo y se usa cuando no hay conexión.
+export async function fetchTournaments(userId) {
+    try {
+        if (isOffline()) throw new Error('Sin conexión.');
+        const list = (await run(supabase.from('tournaments').select(COLUMNS).order('name'))) || [];
+        cacheValue(userId, 'tournaments', list);
+        return list;
+    } catch (err) {
+        const cached = await getCachedValue(userId, 'tournaments');
+        if (cached) return cached;
+        throw err;
+    }
 }
 
 // Crea o actualiza el torneo. `matchNames` son los nombres exactos con que sus partidos lo

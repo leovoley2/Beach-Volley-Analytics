@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMatchesDB } from '../hooks/useMatchesDB';
+import { useAuth } from '../hooks/useAuth';
 import AccountMenu from '../components/AccountMenu';
 import TournamentArt from '../components/TournamentArt';
 import { IconEye, IconLayers, IconSwap, IconPin, IconCalendar, IconBack, IconChevron } from '../components/Icons';
@@ -25,6 +26,7 @@ export default function NewMatch() {
     const { createMatch, matches, canCreateMatch, loading: loadingMatches } = useMatchesDB({ columns: NEW_MATCH_COLUMNS });
     const navigate = useNavigate();
     const [params] = useSearchParams();
+    const userId = useAuth().user?.id;
 
     const [mode, setMode]             = useState('scouting'); // 'scouting' | 'completo'
     const [tournament, setTournament] = useState(() => params.get('torneo') || '');
@@ -38,7 +40,7 @@ export default function NewMatch() {
     const [tried, setTried]           = useState(false);
     const [loading, setLoading]       = useState(false);
     const [tournaments, setTournaments] = useState([]);
-    useEffect(() => { fetchTournaments().then(setTournaments).catch(() => {}); }, []);
+    useEffect(() => { fetchTournaments(userId).then(setTournaments).catch(() => {}); }, [userId]);
 
     // Torneos recientes (por último partido) + los creados sin partidos, sin repetir.
     const recentTournaments = useMemo(() => {

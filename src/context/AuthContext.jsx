@@ -1,6 +1,43 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { AuthContext } from '../hooks/useAuth';
+import { clearUserCache } from '../lib/offlineSync';
+
+// ── Sin conexión ──────────────────────────────────────────────────────────────
+// El token de acceso dura ~1 hora. Si la app se abre sin internet con el token vencido,
+// Supabase no puede renovarlo y getSession() devuelve "sin sesión" (tras ~25 s de reintentos),
+// aunque la sesión siga guardada en el equipo. Para poder trabajar en la cancha usamos esa
+// sesión guardada: Supabase la borra él mismo cuando de verdad deja de valer (cierre de sesión
+// o renovación rechazada por el servidor), así que mientras exista, el usuario sigue dentro.
+const SESSION_KEY = (() => {
+    try { return `sb-${new URL(import.meta.env.VITE_SUPABASE_URL).hostname.split('.')[0]}-auth-token`; }
+    catch { return ''; }
+})();
+function readStoredSession() {
+    try {
+        const s = JSON.parse(localStorage.getItem(SESSION_KEY));
+        return s?.user?.id && s.refresh_token ? s : null;
+    } catch {
+        return null;
+    }
+}
+
+// Última suscripción conocida, para que las funciones PRO (Video) sigan disponibles sin internet.
+// Vale 30 días sin verificar; con conexión siempre manda lo que diga el servidor.
+const SUB_KEY = (userId) => `bva:sub:${userId}`;
+const SUB_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+function readSubCache(userId) {
+    try {
+        const c = JSON.parse(localStorage.getItem(SUB_KEY(userId)));
+        return c?.sub && Date.now() - c.at < SUB_MAX_AGE_MS ? c.sub : null;
+    } catch {
+        return null;
+    }
+}
+function writeSubCache(userId, sub) {
+    try { localStorage.setItem(SUB_KEY(userId), JSON.stringify({ at: Date.now(), sub })); } catch { /* sin almacenamiento */ }
+}
+const FREE_SUB = { plan: 'free', status: 'active' };
 
 // Las llamadas del cliente Supabase pueden quedarse colgadas (ver lock no-op en
 // lib/supabase.js): en flujos de UI siempre con tope de tiempo.
@@ -31,15 +68,22 @@ export function AuthProvider({ children }) {
                 .single();
 
             if (error && error.code !== 'PGRST116') {
-                // PGRST116 = no rows found (usuario nuevo aún sin fila)
+                // PGRST116 = no rows found (usuario nuevo aún sin fila).
+                // Cualquier otro fallo (sin conexión): conservar la última suscripción conocida.
                 console.error('Error fetching subscription:', error.message);
+                const cached = readSubCache(userId);
+                setSubscription(cached ?? FREE_SUB);
+                return cached;
             }
-            setSubscription(data ?? { plan: 'free', status: 'active' });
+            const sub = data ?? FREE_SUB;
+            writeSubCache(userId, sub);
+            setSubscription(sub);
             return data;
         } catch (err) {
             console.error('fetchSubscription error:', err);
-            setSubscription({ plan: 'free', status: 'active' });
-            return null;
+            const cached = readSubCache(userId);
+            setSubscription(cached ?? FREE_SUB);
+            return cached;
         }
         // Nota: NO tocamos `loading` aquí. La app se desbloquea en cuanto hay sesión
         // (ver loadSession); la suscripción se carga en segundo plano, en paralelo
@@ -73,6 +117,9 @@ export function AuthProvider({ children }) {
 
         function loadSession(session) {
             if (!mounted) return;
+            // Sin sesión activa pero con una guardada en el equipo: no se pudo renovar el token
+            // (sin conexión). Seguimos con el usuario guardado; al volver la señal se renueva solo.
+            if (!session?.user) session = readStoredSession();
             if (session?.user) {
                 // Mantener el token/session siempre fresco (útil tras TOKEN_REFRESHED).
                 setSession(session);
@@ -83,6 +130,9 @@ export function AuthProvider({ children }) {
                 if (session.user.id !== loadedUserId) {
                     loadedUserId = session.user.id;
                     setUser(session.user);           // solo al cambiar de usuario
+                    // Última suscripción conocida mientras responde el servidor (o si no hay red).
+                    const cachedSub = readSubCache(session.user.id);
+                    if (cachedSub) setSubscription(cachedSub);
                     fetchSubscription(session.user.id); // en segundo plano (sin await)
                     fetchRole(session.user.id);
                 }
@@ -96,13 +146,12 @@ export function AuthProvider({ children }) {
             }
         }
 
+        // Entrar de inmediato con la sesión guardada: no depende de la red.
+        if (readStoredSession()) loadSession(null);
+
         supabase.auth.getSession()
             .then(({ data: { session }, error }) => {
-                if (error) {
-                    console.error('Error al obtener sesión:', error.message);
-                    if (mounted) setLoading(false);
-                    return;
-                }
+                if (error) console.error('Error al obtener sesión:', error.message);
                 loadSession(session);
             })
             .catch(err => {
@@ -153,7 +202,14 @@ export function AuthProvider({ children }) {
     }
 
     async function signOut() {
+        const leavingId = user?.id;
         try {
+            // Copias locales de los partidos y plan guardado: no deben quedar en un equipo compartido.
+            // (Los cambios sin subir se conservan y se suben cuando el mismo usuario vuelva a entrar.)
+            if (leavingId) {
+                try { localStorage.removeItem(SUB_KEY(leavingId)); } catch { /* sin almacenamiento */ }
+                await Promise.race([clearUserCache(leavingId), new Promise(resolve => setTimeout(resolve, 1500))]);
+            }
             // scope:'local' limpia la sesión de localStorage SIN llamada de red.
             // El signOut global (por defecto) hace un revoke por red que puede
             // colgarse → el await nunca resolvía y el botón "Salir" no hacía nada.

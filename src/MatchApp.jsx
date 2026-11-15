@@ -3,7 +3,11 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from './hooks/useAuth';
 import { useMatches } from './hooks/useMatches';
 import { useMatchSync } from './hooks/useMatchSync';
-import { getPending, clearPending, pickNewer, savePending, pushPending } from './lib/offlineSync';
+import {
+    getPending, clearPending, pickNewer, savePending, pushPending,
+    cacheMatch, getCachedMatch, removeCachedMatch, hasLiveSession,
+} from './lib/offlineSync';
+import { rowToMatch, isOffline, withTimeout } from './lib/matchFormat';
 import { supabase } from './lib/supabase';
 import GameTracker from './components/GameTracker';
 import ReportViewer from './components/ReportViewer';
@@ -27,6 +31,7 @@ export default function MatchApp() {
         await signOut();
     }
     const [loadError, setLoadError]   = useState(null);
+    const [localCopy, setLocalCopy]   = useState(false); // abierto desde la copia de este equipo
     const [loadingMatch, setLoadingMatch] = useState(false);
 
     const isTracker = pathname.includes('/tracker');
@@ -42,45 +47,60 @@ export default function MatchApp() {
             if (currentMatch?.id === matchId) return;
 
             setLoadingMatch(true);
+            setLoadError(null);
             const pending = getPending(userId, matchId);
-            const { data, error } = await supabase
-                .from('matches')
-                .select('*')
-                .eq('id', matchId)
-                .single();
-
-            setLoadingMatch(false);
+            // Con copia en este equipo no se espera tanto al servidor (señal débil).
+            const cached = await getCachedMatch(userId, matchId);
+            if (cancelled) return;
+            let data = null;
+            let error = null;
+            if (isOffline()) {
+                error = { offline: true };
+            } else {
+                try {
+                    ({ data, error } = await withTimeout(
+                        supabase.from('matches').select('*').eq('id', matchId).single(),
+                        pending || cached ? 5000 : 12000,
+                    ));
+                } catch {
+                    error = { offline: true }; // sin respuesta: señal muy débil
+                }
+            }
+            if (cancelled) return;
 
             if (error || !data) {
-                // Sin conexión: abrir la copia guardada en el dispositivo, si la hay.
-                if (error?.code !== 'PGRST116' && pending?.match?.id === matchId) {
+                // "Sin filas" con sesión válida = el partido no existe. Sin sesión válida (caducó
+                // sin conexión) no se sabe: se trata como falta de conexión y no se borra nada.
+                const gone = error?.code === 'PGRST116' && await hasLiveSession();
+                if (cancelled) return;
+
+                // Cambios sin subir (o partido creado sin conexión): abrir esa versión.
+                if (pending?.match?.id === matchId && (!gone || pending.isNew)) {
+                    setLocalCopy(!gone);
                     setCurrentMatch(pending.match);
+                    setLoadingMatch(false);
                     return;
                 }
-                if (error?.code === 'PGRST116' && userId) clearPending(userId, matchId);
-                setLoadError(error?.code === 'PGRST116' || !error
+                // Sin conexión: abrir la copia completa guardada en este equipo.
+                if (!gone && cached?.id === matchId) {
+                    markSynced(cached); // es lo último que se subió: no genera cambios pendientes
+                    setLocalCopy(true);
+                    setCurrentMatch(cached);
+                    setLoadingMatch(false);
+                    return;
+                }
+                if (gone && userId) { clearPending(userId, matchId); removeCachedMatch(userId, matchId); }
+                setLoadingMatch(false);
+                setLoadError(gone || !error
                     ? 'No se encontró el partido.'
-                    : 'No se pudo cargar el partido. Revisa tu conexión.');
+                    : 'Este partido no está guardado en este equipo y no hay conexión. Ábrelo una vez con internet para tenerlo disponible sin conexión.');
                 return;
             }
 
             // Adaptar formato snake_case (Supabase) → camelCase (MatchContext/GameTracker)
-            const fromServer = {
-                id:               data.id,          // Preservar UUID real de Supabase
-                ownTeamName:      data.own_team_name,
-                opponentTeamName: data.opponent_team_name,
-                ownPlayers:       data.own_players       || [],
-                opponentPlayers:  data.opponent_players  || [],
-                sets:             data.sets              || [{ own: 0, opponent: 0 }],
-                score:            data.score             || { own: 0, opponent: 0 },
-                setsToWin:        data.sets_to_win       || 2,
-                actions:          data.actions           || [],
-                matchType:        data.match_type        || 'scouting',
-                date:             data.match_date,
-                tournament:       data.tournament        || '',
-                location:         data.location          || '',
-                status:           data.status,
-            };
+            const fromServer = rowToMatch(data);
+            setLocalCopy(false);
+            setLoadingMatch(false);
 
             // Cambios guardados en el dispositivo que no alcanzaron a subirse: ganan si son más nuevos.
             const newer = pickNewer(pending, data.updated_at);
@@ -90,13 +110,24 @@ export default function MatchApp() {
             } else {
                 if (pending && userId) clearPending(userId, matchId);
                 markSynced(fromServer);
+                cacheMatch(userId, fromServer, data.updated_at); // copia para abrirlo sin conexión
                 setCurrentMatch(fromServer);
             }
         }
 
+        let cancelled = false;
+
         loadMatch();
-        // No limpiamos al desmontar para no perder datos al cambiar entre tracker/report.
+        // No limpiamos el partido al desmontar para no perder datos al cambiar entre tracker/report.
+        return () => { cancelled = true; };
     }, [matchId, currentMatch?.id, setCurrentMatch, userId, markSynced]);
+
+    // Al volver la conexión deja de ser "solo la copia de este equipo".
+    useEffect(() => {
+        const onOnline = () => setLocalCopy(false);
+        window.addEventListener('online', onOnline);
+        return () => window.removeEventListener('online', onOnline);
+    }, []);
 
     async function handleFinishMatch() {
         // Estado final: se guarda en el dispositivo y se intenta subir. Si no hay conexión,
@@ -145,7 +176,7 @@ export default function MatchApp() {
                                 {[currentMatch.tournament, currentMatch.date && formatDay(currentMatch.date)].filter(Boolean).join(' · ')}
                             </span>
                         )}
-                        {currentMatch && <SyncBadge status={syncStatus} onRetry={flush} />}
+                        {currentMatch && <SyncBadge status={syncStatus} localCopy={localCopy} onRetry={flush} />}
                     </div>
                 </div>
                 <nav className="mbar-nav" aria-label="Secciones del partido">
@@ -190,7 +221,10 @@ export default function MatchApp() {
 }
 
 // Estado del guardado del partido, junto al logo.
-function SyncBadge({ status, onRetry }) {
+function SyncBadge({ status, localCopy, onRetry }) {
+    if (status === 'saved' && localCopy) {
+        return <span className="sync-badge is-offline is-static" role="status">Sin conexión · copia de este equipo</span>;
+    }
     if (status === 'offline') {
         return (
             <button className="sync-badge is-offline" onClick={onRetry} title="Reintentar ahora">

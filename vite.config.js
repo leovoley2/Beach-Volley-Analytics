@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { execSync } from 'node:child_process'
+import { readdirSync } from 'node:fs'
 import vercel from './vercel.json' with { type: 'json' }
 import pkg from './package.json' with { type: 'json' }
 
@@ -35,9 +36,23 @@ const versionFile = () => ({
   },
 })
 
+// Publica /precache.json: los archivos que el service worker (public/video-sw.js) guarda en el
+// equipo para que la app abra sin conexión. Incluye el bundle y los archivos de public/.
+const precacheFile = () => ({
+  name: 'bva-precache-file',
+  apply: 'build',
+  generateBundle(_options, bundle) {
+    const skip = /\.(map|html)$|^(version|precache)\.json$/
+    const built = Object.keys(bundle).filter(f => !skip.test(f))
+    const publicFiles = readdirSync('public').filter(f => !f.startsWith('.') && f !== 'video-sw.js')
+    const urls = [...new Set([...built, ...publicFiles])].map(f => '/' + f.split('/').map(encodeURIComponent).join('/'))
+    this.emitFile({ type: 'asset', fileName: 'precache.json', source: JSON.stringify(urls, null, 2) + '\n' })
+  },
+})
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), versionFile()],
+  plugins: [react(), versionFile(), precacheFile()],
   preview: { headers: prodHeaders },
   define: {
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(versionInfo.version),

@@ -164,6 +164,9 @@ header {
     color: #fbbf24; border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.08);
     cursor: pointer;
 }
+.sync-badge.is-static { cursor: default; }
+.sync-banner.is-info { border-color: var(--border); background: var(--bg-card); color: var(--text-secondary); }
+.dash-offline-note { margin: -1.25rem 0 1.75rem; font-size: 0.78rem; color: var(--text-muted); }
 .sync-banner {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem;
     margin-bottom: 1.25rem; padding: 0.85rem 1rem;

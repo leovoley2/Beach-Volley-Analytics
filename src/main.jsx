@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.jsx';
 import { versionDetail } from './lib/appVersion';
+import { initOfflineStore } from './lib/offlineSync';
+import { registerAppShell } from './lib/appShell';
 
 // Para soporte: la versión exacta queda en la consola del navegador.
 console.info(`Beach Volley Analytics ${versionDetail()}`);
@@ -45,10 +47,16 @@ class ErrorBoundary extends Component {
     }
 }
 
-createRoot(document.getElementById('root')).render(
-    <StrictMode>
-        <ErrorBoundary>
-            <App />
-        </ErrorBoundary>
-    </StrictMode>
-);
+registerAppShell();
+
+// Antes de pintar: cargar lo guardado en este equipo que aún no se subió (tope de 2 s por si
+// el almacenamiento del navegador no responde).
+Promise.race([initOfflineStore(), new Promise(resolve => setTimeout(resolve, 2000))]).finally(() => {
+    createRoot(document.getElementById('root')).render(
+        <StrictMode>
+            <ErrorBoundary>
+                <App />
+            </ErrorBoundary>
+        </StrictMode>
+    );
+});

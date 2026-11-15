@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { savePending, getPending, pushPending } from '../lib/offlineSync';
+import { savePending, getPending, pushPending, cacheMatch } from '../lib/offlineSync';
 
 const DEBOUNCE_MS = 1500;
 const RETRY_MS = 15000;
@@ -32,6 +32,7 @@ export function useMatchSync(userId, matchId, currentMatch) {
         if (fp === lastSaved.current) return;
         lastSaved.current = fp;
         savePending(userId, currentMatch);
+        cacheMatch(userId, currentMatch); // la copia para abrir sin conexión siempre va al día
         setStatus(navigator.onLine === false ? 'offline' : 'saving');
         clearTimeout(timer.current);
         timer.current = setTimeout(flush, DEBOUNCE_MS);

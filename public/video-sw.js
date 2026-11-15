@@ -1,22 +1,93 @@
-// Service worker de video local (Beach Volley Analytics).
+// Service worker de Beach Volley Analytics. Hace dos cosas:
 //
-// Sirve el video que el entrenador abrió desde su equipo como si fuera una descarga normal:
+// 1. APP SIN CONEXIÓN. Guarda en el equipo los archivos de la app (página, JS, CSS, iconos) para
+//    que abra aunque no haya internet. La página le envía la lista de archivos de la versión
+//    actual (/precache.json, generado en el build) con el mensaje `bva-precache`.
+//      - Navegación: primero la red (siempre la versión más nueva); si no hay red, la copia.
+//      - Archivos: primero la copia (los de /assets/ llevan un hash: nunca cambian).
+//    No toca /api/, Supabase ni ninguna petición que no sea GET del mismo origen.
+//
+// 2. VIDEO LOCAL. Sirve el video que el entrenador abrió desde su equipo como si fuera una descarga normal:
 // el reproductor pide rangos (/__localvideo/<token>) y aquí se responden trozo a trozo, pidiendo
 // cada trozo a la página, que es la que tiene el archivo. Así un video de varios GB no llega
 // entero de golpe al reproductor (en iPad eso lo deja trabado en "Cargando…").
 //
-// Solo atiende /__localvideo/: el resto de las peticiones de la app pasan sin tocarse.
 const PREFIX = '/__localvideo/';
+const SHELL = 'bva-shell-v1';
+const INDEX = '/index.html';
+const NAV_TIMEOUT_MS = 4000;
 const CHUNK = 1024 * 1024; // 1 MB por trozo
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
 self.addEventListener('fetch', (event) => {
-    const url = new URL(event.request.url);
-    if (url.origin !== self.location.origin || !url.pathname.startsWith(PREFIX)) return;
-    event.respondWith(handle(event));
+    const req = event.request;
+    const url = new URL(req.url);
+    if (url.origin !== self.location.origin) return;
+    if (url.pathname.startsWith(PREFIX)) { event.respondWith(handle(event)); return; }
+    if (req.method !== 'GET' || req.headers.has('range')) return;
+    if (url.pathname.startsWith('/api/') || url.pathname === '/version.json' || url.pathname === '/precache.json') return;
+    if (req.mode === 'navigate') { event.respondWith(navigation(req)); return; }
+    event.respondWith(asset(req, url));
 });
+
+self.addEventListener('message', (event) => {
+    if (event.data?.type === 'bva-precache' && Array.isArray(event.data.urls)) {
+        event.waitUntil(precache(event.data.urls).catch(() => {}));
+    }
+});
+
+// Guarda los archivos de la versión actual y borra los de versiones anteriores.
+async function precache(urls) {
+    const cache = await caches.open(SHELL);
+    const wanted = new Set(urls.map(u => new URL(u, self.location.origin).pathname));
+    const have = new Set((await cache.keys()).map(r => new URL(r.url).pathname));
+    // La página siempre se refresca: es la que apunta a los archivos de esta versión.
+    const tasks = [fetchInto(cache, '/', INDEX)];
+    for (const path of wanted) {
+        if (path !== INDEX && path !== '/' && !have.has(path)) tasks.push(fetchInto(cache, path, path));
+    }
+    await Promise.all(tasks);
+    for (const path of have) {
+        if (path !== INDEX && !wanted.has(path)) await cache.delete(path);
+    }
+}
+
+async function fetchInto(cache, from, key) {
+    try {
+        const res = await fetch(from, { cache: 'no-cache' });
+        if (res.ok) await cache.put(key, res);
+    } catch { /* sin red: se intentará en la próxima carga */ }
+}
+
+// Página: red primero; si no responde (sin conexión o señal muy débil), la copia guardada.
+async function navigation(req) {
+    const cache = await caches.open(SHELL);
+    const saved = await cache.match(INDEX);
+    try {
+        const res = await (saved
+            ? Promise.race([fetch(req), new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), NAV_TIMEOUT_MS))])
+            : fetch(req));
+        if (saved && res.ok && (res.headers.get('content-type') || '').includes('text/html')) {
+            cache.put(INDEX, res.clone()).catch(() => {});
+        }
+        return res;
+    } catch (err) {
+        if (saved) return saved;
+        throw err;
+    }
+}
+
+// Archivos: la copia si existe; si no, la red (y los de /assets/ se guardan al vuelo).
+async function asset(req, url) {
+    const cache = await caches.open(SHELL);
+    const saved = await cache.match(url.pathname);
+    if (saved) return saved;
+    const res = await fetch(req);
+    if (res.ok && url.pathname.startsWith('/assets/')) cache.put(url.pathname, res.clone()).catch(() => {});
+    return res;
+}
 
 // Pregunta a una página y espera su respuesta (o null si no contesta a tiempo).
 function ask(client, message, timeoutMs) {

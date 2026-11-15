@@ -9,6 +9,24 @@ Cada subida a producción lleva un número de versión (`MAYOR.MENOR.PARCHE`):
 La versión en producción se ve en el menú de cuenta (abajo), en el pie de la página de inicio
 y en https://beachvolleyanalytics.com/version.json.
 
+## 1.7.0 — Scouting sin conexión
+
+- **La app abre sin internet.** Después de entrar una vez con conexión, queda guardada en el
+  equipo: se puede abrir y recargar en la cancha aunque no haya señal. También se puede
+  **instalar** en el iPad, el teléfono o el computador (Compartir → «Añadir a pantalla de inicio»
+  o el botón de instalar del navegador).
+- **Tus partidos quedan guardados en el equipo**, completos, con sus acciones y tiempos de
+  video. Mis partidos indica cuántos están disponibles sin conexión; desde ahí puedes abrirlos,
+  ver Tendencias y reproducir clips sin internet.
+- **Video ya no se bloquea sin conexión**: la app recuerda tu plan Pro (hasta 30 días sin
+  verificar) y la sesión sigue abierta aunque no pueda renovarse en ese momento.
+- **Crear partidos sin conexión**: el partido se crea en el equipo y se sube solo, con todas sus
+  acciones, cuando vuelve la señal.
+- El respaldo local usa un almacenamiento mucho más grande (antes ~5 MB en total).
+- Mis partidos carga al instante con la última lista guardada mientras responde el servidor.
+- El archivo de video sigue sin subirse a internet: al recargar la app hay que elegirlo de nuevo
+  (las acciones y los clips se conservan).
+
 ## 1.6.0 — Nuevo partido, Tendencias y Video renovados
 
 - **Nuevo partido** en tres pasos (qué registras, torneo y fecha, equipos) con una **vista

@@ -11,7 +11,7 @@ import {
     IconBack, IconChevron, IconGrid, IconList, IconTag,
 } from '../components/Icons';
 import { versionDetail } from '../lib/appVersion';
-import { listPending, syncAllPending, clearPending, onSyncChange } from '../lib/offlineSync';
+import { listPending, syncAllPending, clearPending, onSyncChange, prefetchMatches, countCached } from '../lib/offlineSync';
 import { fetchTournaments, saveTournament, deleteTournament, normalizeName } from '../lib/tournamentsApi';
 import {
     NO_TOURNAMENT_KEY, groupByTournament, groupByMonth, groupByDay, formatDay, formatRange,
@@ -34,7 +34,7 @@ const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce
 
 export default function Dashboard() {
     const { user, subscription, isPaid } = useAuth();
-    const { matches, loading, monthlyUsed, monthlyLimit, canCreateMatch, deleteMatch, updateMatch, refetch } =
+    const { matches, offline, loading, monthlyUsed, monthlyLimit, canCreateMatch, deleteMatch, updateMatch, refetch } =
         useMatchesDB({ columns: LIST_COLUMNS });
     const navigate = useNavigate();
     const [params, setParams] = useSearchParams();
@@ -55,21 +55,37 @@ export default function Dashboard() {
     // Torneos (portada, sede, fechas)
     const [tournaments, setTournaments] = useState([]);
     const [tError, setTError] = useState('');
+    const userId = user?.id;
     useEffect(() => {
         let alive = true;
-        fetchTournaments().then(t => alive && setTournaments(t)).catch(err => alive && setTError(err.message));
+        fetchTournaments(userId).then(t => { if (alive) { setTournaments(t); setTError(''); } }).catch(err => alive && setTError(err.message));
         return () => { alive = false; };
-    }, []);
+    }, [userId, offline]);
+
+    // Copia de los partidos en este equipo, para abrirlos sin conexión: se descarga en segundo
+    // plano lo que falte y se cuenta cuántos están disponibles.
+    const [cachedCount, setCachedCount] = useState(null);
+    useEffect(() => {
+        if (!userId || loading) return;
+        let alive = true;
+        const ids = matches.map(m => m.id);
+        const recount = () => countCached(userId, ids).then(n => alive && setCachedCount(n));
+        recount();
+        if (!offline) prefetchMatches(userId, matches.filter(m => !m.unsynced)).then(recount);
+        const off = onSyncChange((d) => { if (d?.cache) recount(); });
+        return () => { alive = false; off(); };
+    }, [userId, loading, offline, matches]);
 
     // Partidos con cambios guardados en este equipo que aún no se subieron (sin conexión).
-    const userId = user?.id;
     const [pendingCount, setPendingCount] = useState(() => listPending(userId).length);
     const [syncing, setSyncing] = useState(false);
+    const [syncBlocked, setSyncBlocked] = useState('');
     const syncPending = useCallback(async () => {
         if (!userId || !listPending(userId).length) { setPendingCount(0); return; }
         setSyncing(true);
-        const synced = await syncAllPending(userId);
+        const { synced, blocked } = await syncAllPending(userId);
         setSyncing(false);
+        setSyncBlocked(blocked);
         setPendingCount(listPending(userId).length);
         if (synced) refetch();
     }, [userId, refetch]);
@@ -196,11 +212,21 @@ export default function Dashboard() {
             </div>
 
             <div className="page-wrap page-wrap--wide">
+                {offline && !loading && (
+                    <div className="sync-banner is-info" role="status">
+                        <span>
+                            <strong>Sin conexión.</strong> Estás viendo la copia guardada en este equipo. Puedes abrir tus partidos,
+                            registrar acciones y crear partidos nuevos: todo se sube solo cuando vuelva la señal.
+                        </span>
+                        <button className="btn-ghost" onClick={refetch}>Reintentar</button>
+                    </div>
+                )}
                 {pendingCount > 0 && (
                     <div className="sync-banner" role="status">
                         <span>
                             ⚠ {pendingCount === 1 ? 'Hay 1 partido' : `Hay ${pendingCount} partidos`} con cambios guardados en este equipo que aún no se subieron.
                             Se subirán solos cuando vuelva la conexión. <strong>No borres los datos del navegador.</strong>
+                            {syncBlocked && <><br />{syncBlocked}</>}
                         </span>
                         <button className="btn-primary" onClick={syncPending} disabled={syncing}>{syncing ? 'Subiendo…' : 'Reintentar'}</button>
                     </div>
@@ -233,6 +259,14 @@ export default function Dashboard() {
                             <Figure label="Partidos" value={matches.length} />
                             <Figure label="Acciones registradas" value={totalActions.toLocaleString('es-ES')} />
                         </dl>
+
+                        {cachedCount !== null && matches.length > 0 && (
+                            <p className="dash-offline-note" role="status">
+                                {cachedCount >= matches.length
+                                    ? '✓ Todos tus partidos están guardados en este equipo: puedes abrirlos sin conexión.'
+                                    : `Guardando tus partidos en este equipo para usarlos sin conexión… ${cachedCount} de ${matches.length}`}
+                            </p>
+                        )}
 
                         {!isPaid && (
                             <div className="limit-bar-wrap">
