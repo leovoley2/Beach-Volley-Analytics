@@ -9,6 +9,15 @@ Cada subida a producción lleva un número de versión (`MAYOR.MENOR.PARCHE`):
 La versión en producción se ve en el menú de cuenta (abajo), en el pie de la página de inicio
 y en https://beachvolleyanalytics.com/version.json.
 
+## 1.8.0 — Inicio y fin del clip
+
+- **En el reloj ⏱ de cada acción ahora fijas el inicio y el fin del clip** en vez de mover
+  −1 / −0,5 / +0,5 / +1 s. Pausa el video donde quieres que el clip empiece, toca «Fijar aquí»
+  en *Inicio*; haz lo mismo en *Fin*. Con `,` y `.` avanzas de a un cuadro para afinar.
+- Ese tramo es el que se reproduce en **Reproducir clips** y el que se une al **Descargar** el video.
+- **▶ Ver clip** reproduce el tramo tal como queda; **Automático** vuelve al margen según el
+  fundamento. Los clips recortados a mano se marcan con ✂ en la lista.
+
 ## 1.7.0 — Scouting sin conexión
 
 - **La app abre sin internet.** Después de entrar una vez con conexión, queda guardada en el

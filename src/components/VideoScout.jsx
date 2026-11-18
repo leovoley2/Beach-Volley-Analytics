@@ -5,7 +5,7 @@ import { useMatches } from '../hooks/useMatches';
 import { SKILLS, OUTCOMES, ATTACK_TYPES, buildMatchState, computeSetScores, complexFor } from '../lib/scoutingModel';
 import { baseSkillOf } from '../lib/scoutingDetails';
 import ClipExportDialog from './ClipExportDialog';
-import { clipBounds, filterClips, matchesFilters, hasVideoTime, totalDuration, fmtTime } from '../lib/videoClips';
+import { clipBounds, filterClips, matchesFilters, hasVideoTime, hasCustomClip, MIN_CLIP, totalDuration, fmtTime } from '../lib/videoClips';
 import { openVideoSource, prefersChunks, chunksSupported, ensureChunkWorker } from '../lib/localVideo';
 import { IconUpload } from './Icons';
 
@@ -294,10 +294,10 @@ function VideoScoutWorkspace({ matchId }) {
     };
 
     // -------------------------------------------------------------- clips
-    const playClip = (items, idx) => {
+    const playClip = (items, idx, from = null) => {
         const el = v();
         if (!el || !items[idx]) return;
-        el.currentTime = clipBounds(items[idx]).start;
+        el.currentTime = from ?? clipBounds(items[idx]).start;
         safePlay(el);
         setNowPlaying({ items, idx });
     };
@@ -438,20 +438,39 @@ function VideoScoutWorkspace({ matchId }) {
         updateMatch(buildMatchState(currentMatch, actions.filter(a => a !== target), currentMatch.sets.length));
     };
 
-    // Corregir el momento de una acción ya registrada: mover ±segundos o fijarlo en el punto
-    // actual del video. Después se reproduce el clip para comprobar cómo quedó.
-    const retime = (target, { delta = 0, at = null }) => {
-        const el = v();
-        const max = el?.duration || Infinity;
-        const raw = at != null ? at : target.videoTime + delta;
-        const videoTime = Math.round(Math.max(0, Math.min(raw, max)) * 100) / 100;
-        if (videoTime === target.videoTime) return;
-        const updated = { ...target, videoTime };
-        setNowPlaying(null);
-        setEditingKey(rowKey(updated));
+    // Recortar el clip de una acción ya registrada: se pausa el video donde debe empezar (o
+    // terminar) y se toca "Fijar aquí". El tramo queda guardado en la acción (clipStart/clipEnd) y
+    // es el que se reproduce y se descarga. Después se reproduce para comprobar cómo quedó.
+    const replaceAction = (target, updated) =>
         updateMatch(buildMatchState(currentMatch, actions.map(a => (a === target ? updated : a)), currentMatch.sets.length));
-        showFlash(`⏱ ${fmtTime(videoTime)}`);
-        if (el) { seek(clipBounds(updated).start); safePlay(el); }
+    const round2 = (n) => Math.round(n * 100) / 100;
+
+    const setClipEdge = (target, edge, at) => {
+        const el = v();
+        if (at == null) return;
+        const max = el?.duration || Infinity;
+        const t = round2(Math.max(0, Math.min(at, max)));
+        const b = clipBounds(target);
+        const start = edge === 'start' ? t : round2(b.start);
+        const end = edge === 'end' ? t : round2(b.end);
+        if (end - start < MIN_CLIP) {
+            showFlash(edge === 'start' ? 'El inicio debe ir antes del fin del clip.' : 'El fin debe ir después del inicio del clip.');
+            return;
+        }
+        const updated = { ...target, clipStart: start, clipEnd: end };
+        replaceAction(target, updated);
+        showFlash(`${edge === 'start' ? 'Inicio' : 'Fin'} del clip: ${fmtTime(t)}`);
+        // Al fijar el fin basta ver el final del clip; al fijar el inicio, el clip entero.
+        playClip([updated], 0, edge === 'end' ? Math.max(start, end - 2) : start);
+    };
+
+    const previewClip = (target) => playClip([target], 0);
+
+    const resetClip = (target) => {
+        const { clipStart, clipEnd, ...updated } = target; // eslint-disable-line no-unused-vars
+        setNowPlaying(null);
+        replaceAction(target, updated);
+        showFlash('Clip automático');
     };
 
     const jumpTo = (a) => { setNowPlaying(null); seek(clipBounds(a).start); safePlay(v()); };
@@ -787,8 +806,11 @@ function VideoScoutWorkspace({ matchId }) {
                                         onDelete={() => deleteAction(a)}
                                         editing={editingKey === rowKey(a)}
                                         onToggleEdit={() => setEditingKey(k => (k === rowKey(a) ? null : rowKey(a)))}
-                                        onRetime={videoUrl ? (opts) => retime(a, opts) : null}
-                                        currentTime={() => v()?.currentTime ?? null}
+                                        clipEdit={videoUrl ? {
+                                            set: (edge) => setClipEdge(a, edge, v()?.currentTime ?? null),
+                                            preview: () => previewClip(a),
+                                            reset: () => resetClip(a),
+                                        } : null}
                                     />
                                 ))}
                             </ul>
@@ -859,8 +881,11 @@ function VideoScoutWorkspace({ matchId }) {
                                         onClick={() => videoUrl && playClip(clips, i)}
                                         editing={editingKey === rowKey(a)}
                                         onToggleEdit={() => setEditingKey(k => (k === rowKey(a) ? null : rowKey(a)))}
-                                        onRetime={videoUrl ? (opts) => retime(a, opts) : null}
-                                        currentTime={() => v()?.currentTime ?? null}
+                                        clipEdit={videoUrl ? {
+                                            set: (edge) => setClipEdge(a, edge, v()?.currentTime ?? null),
+                                            preview: () => previewClip(a),
+                                            reset: () => resetClip(a),
+                                        } : null}
                                     />
                                 ))}
                             </ul>
@@ -886,30 +911,39 @@ function VideoScoutWorkspace({ matchId }) {
     );
 }
 
-function ActionRow({ action, player, playing, onClick, onDelete, editing, onToggleEdit, onRetime, currentTime }) {
+function ActionRow({ action, player, playing, onClick, onDelete, editing, onToggleEdit, clipEdit }) {
     const info = outcomeInfo(action.outcome);
+    const custom = hasCustomClip(action);
+    const bounds = clipBounds(action);
     return (
         <li className={`vs-row ${playing ? 'is-playing' : ''} ${editing ? 'is-editing' : ''}`}>
             <div className="vs-row-line">
                 <button className="vs-row-main" onClick={onClick}>
                     <span className="vs-time">{fmtTime(action.videoTime)}</span>
                     <span className={`vs-row-name vs-side-${player?.side}`}>{player?.name || '—'}</span>
-                    <span className="vs-row-skill">{action.skill}{action.x != null && <span className="vs-row-court" title="Con trayectoria en la cancha"> ↗</span>}</span>
+                    <span className="vs-row-skill">{action.skill}{action.x != null && <span className="vs-row-court" title="Con trayectoria en la cancha"> ↗</span>}{custom && <span className="vs-row-court" title="Clip con inicio y fin fijados"> ✂</span>}</span>
                     <span className={`vs-sym vs-sym--${OUTCOME_CLASS[action.outcome]}`} title={action.outcome}>{info?.symbol}</span>
                     <span className="vs-row-set">S{(action.setIndex ?? 0) + 1}</span>
                 </button>
-                {onRetime && (
-                    <button className={`vs-row-edit ${editing ? 'active' : ''}`} onClick={onToggleEdit} aria-label="Ajustar tiempo" aria-expanded={!!editing} title="Ajustar tiempo">⏱</button>
+                {clipEdit && (
+                    <button className={`vs-row-edit ${editing ? 'active' : ''}`} onClick={onToggleEdit} aria-label="Recortar clip" aria-expanded={!!editing} title="Fijar inicio y fin del clip">⏱</button>
                 )}
                 {onDelete && <button className="vs-row-del" onClick={onDelete} aria-label="Eliminar acción" title="Eliminar">×</button>}
             </div>
-            {editing && onRetime && (
-                <div className="vs-retime" role="group" aria-label="Ajustar tiempo de la acción">
-                    <button onClick={() => onRetime({ delta: -1 })}>−1 s</button>
-                    <button onClick={() => onRetime({ delta: -0.5 })}>−0.5</button>
-                    <button onClick={() => onRetime({ delta: 0.5 })}>+0.5</button>
-                    <button onClick={() => onRetime({ delta: 1 })}>+1 s</button>
-                    <button className="vs-retime-here" onClick={() => { const t = currentTime(); if (t != null) onRetime({ at: t }); }} title="Usar el punto actual del video">Fijar aquí</button>
+            {editing && clipEdit && (
+                <div className="vs-retime" role="group" aria-label="Inicio y fin del clip">
+                    <p className="vs-retime-hint">Pausa el video donde quieres que el clip empiece (o termine) y toca «Fijar aquí». <kbd>,</kbd> <kbd>.</kbd> avanzan de a un cuadro.</p>
+                    {[['start', 'Inicio', bounds.start], ['end', 'Fin', bounds.end]].map(([edge, label, t]) => (
+                        <div className="vs-clip-edge" key={edge}>
+                            <span className="vs-clip-edge-label">{label}</span>
+                            <span className="vs-time vs-clip-edge-time">{fmtTime(t)}</span>
+                            <button className="vs-retime-here" onClick={() => clipEdit.set(edge)} title={`Usar el punto actual del video como ${label.toLowerCase()} del clip`}>Fijar aquí</button>
+                        </div>
+                    ))}
+                    <div className="vs-clip-actions">
+                        <button onClick={clipEdit.preview} title="Reproducir el clip tal como queda">▶ Ver clip · {fmtTime(bounds.end - bounds.start, false)} s</button>
+                        <button onClick={clipEdit.reset} disabled={!custom} title="Volver al tramo automático según el fundamento">Automático</button>
+                    </div>
                 </div>
             )}
         </li>

@@ -20,7 +20,17 @@ const DEFAULT_MARGIN = { pre: 2, post: 2 };
 
 export const hasVideoTime = (a) => !!a?.skill && Number.isFinite(a.videoTime);
 
+// Duración mínima de un clip recortado a mano (s).
+export const MIN_CLIP = 0.5;
+
+// ¿La acción tiene un inicio y fin fijados por el entrenador (en vez de los márgenes automáticos)?
+export const hasCustomClip = (a) =>
+    Number.isFinite(a?.clipStart) && Number.isFinite(a?.clipEnd) && a.clipEnd - a.clipStart >= MIN_CLIP;
+
+// Tramo del video que se muestra para esta acción: el fijado a mano (`clipStart`/`clipEnd`,
+// segundos absolutos del video) o, si no hay, el momento marcado ± margen según el fundamento.
 export function clipBounds(action) {
+    if (hasCustomClip(action)) return { start: Math.max(0, action.clipStart), end: action.clipEnd };
     const m = CLIP_MARGINS[baseSkillOf(action.skill)] || DEFAULT_MARGIN;
     return { start: Math.max(0, action.videoTime - m.pre), end: action.videoTime + m.post };
 }

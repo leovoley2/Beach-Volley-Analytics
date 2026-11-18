@@ -3006,9 +3006,16 @@ input[type="text"]:focus, select:focus, .form-input:focus {
 .vs-row-edit { padding: 0 0.5rem; background: transparent; border-color: transparent; color: var(--text-muted); font-size: 0.9rem; }
 .vs-row-edit.active, .vs-row-edit:hover:not(:disabled) { color: var(--accent); background: var(--accent-dim); border-color: transparent; }
 .vs-row.is-editing { background: var(--bg-input); border-radius: var(--radius); }
-.vs-retime { display: flex; flex-wrap: wrap; gap: 0.3rem; padding: 0.3rem 0.5rem 0.5rem; }
-.vs-retime button { flex: 1 1 auto; padding: 0.45rem 0.5rem; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
-.vs-retime .vs-retime-here { flex-basis: 100%; color: var(--accent); border-color: var(--accent); }
+.vs-retime { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.3rem 0.5rem 0.5rem; }
+.vs-retime button { padding: 0.45rem 0.6rem; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+.vs-retime-hint { margin: 0; font-size: 0.72rem; color: var(--text-muted); line-height: 1.35; }
+.vs-retime-hint kbd { padding: 0 0.3rem; border: 1px solid var(--border); border-radius: 4px; font-size: 0.7rem; }
+.vs-clip-edge { display: flex; align-items: center; gap: 0.5rem; }
+.vs-clip-edge-label { width: 3rem; font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); }
+.vs-clip-edge-time { flex: 1; font-size: 0.9rem; }
+.vs-retime .vs-retime-here { color: var(--accent); border-color: var(--accent); }
+.vs-clip-actions { display: flex; gap: 0.3rem; }
+.vs-clip-actions button { flex: 1 1 auto; }
 .vs-lead { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; color: var(--text-secondary); }
 .vs-lead select { padding: 0.3rem 0.4rem; font-size: 0.78rem; }
 .vs-row-main {
