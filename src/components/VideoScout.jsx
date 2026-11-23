@@ -68,6 +68,15 @@ async function probeFile(file, fraction) {
 // play() devuelve una promesa que se rechaza si el navegador bloquea la reproducción.
 const safePlay = (el) => { el?.play()?.catch(() => {}); };
 
+// Saltar a un punto del video y comprobar que se llegó: algunos navegadores (Safari en iPad)
+// ignoran o reinician un salto pedido mientras el archivo todavía se está leyendo.
+function seekExact(el, t) {
+    el.currentTime = t;
+    el.addEventListener('seeked', () => {
+        if (Math.abs(el.currentTime - t) > 1.5 && el.currentTime < t) el.currentTime = t;
+    }, { once: true });
+}
+
 // MediaError.code → explicación para el entrenador.
 const VIDEO_ERROR_TEXT = {
     0: 'El navegador no pudo seguir reproduciendo el archivo.',
@@ -297,7 +306,7 @@ function VideoScoutWorkspace({ matchId }) {
     const playClip = (items, idx, from = null) => {
         const el = v();
         if (!el || !items[idx]) return;
-        el.currentTime = from ?? clipBounds(items[idx]).start;
+        seekExact(el, from ?? clipBounds(items[idx]).start);
         safePlay(el);
         setNowPlaying({ items, idx });
     };
@@ -308,8 +317,10 @@ function VideoScoutWorkspace({ matchId }) {
         if (!autoplayRef.current || !el || !clips.length) return;
         autoplayRef.current = false;
         const start = () => playClip(clips, 0);
-        if (el.readyState >= 1) start();
-        else el.addEventListener('loadedmetadata', start, { once: true });
+        // Esperar a tener el primer cuadro (no solo los metadatos): un video recién montado
+        // (al volver de Tendencias) puede ignorar o reiniciar un salto pedido demasiado pronto.
+        if (el.readyState >= 2) start();
+        else el.addEventListener('loadeddata', start, { once: true });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [videoUrl, clips]);
 
@@ -325,13 +336,22 @@ function VideoScoutWorkspace({ matchId }) {
     useEffect(() => {
         if (!nowPlaying) return;
         const { items, idx } = nowPlaying;
-        const { end } = clipBounds(items[idx]);
+        const { start, end } = clipBounds(items[idx]);
+        const t0 = performance.now();
+        let corrected = false;
         let raf;
         const tick = () => {
             const el = videoRef.current;
+            // Si en los primeros segundos el video quedó lejos del inicio del clip (el navegador
+            // ignoró el salto), volver a pedirlo una vez en vez de reproducir un tramo cualquiera.
+            if (el && !corrected && !el.seeking && performance.now() - t0 > 1200 && performance.now() - t0 < 5000
+                && Math.abs(el.currentTime - start) > 3 && el.currentTime < end) {
+                corrected = true;
+                seekExact(el, start);
+            }
             if (el && (el.currentTime >= end || el.ended)) {
                 if (idx + 1 < items.length) {
-                    el.currentTime = clipBounds(items[idx + 1]).start;
+                    seekExact(el, clipBounds(items[idx + 1]).start);
                     setNowPlaying({ items, idx: idx + 1 });
                 } else { el.pause(); setNowPlaying(null); }
                 return;
